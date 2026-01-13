@@ -1,0 +1,33 @@
+{
+  "name": "mz-mapping-tool",
+  "version": "0.1.0",
+  "description": "RPGツクールMZのマップ画像生成とマップ遷移マッピングツール",
+  "main": "main.js",
+  "type": "module",
+  "scripts": {
+    "start": "electron .",
+    "pack:win": "electron-builder --win --x64",
+    "dist:win": "electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^30.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.example.mzMapping",
+    "productName": "MZ Mapping Tool",
+    "files": [
+    "main.js",
+    "preload.cjs",
+    "renderer/**",
+    "renderer/pako.min.js",
+    "package.json"
+  ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis"
+    }
+  }
+}

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ツクールMZ マッピングツール</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="app-header">
+        <div>
+          <h1>ツクールMZ マッピングツール</h1>
+          <p>マップ画像の生成と、マップ間リンクの可視化</p>
+        </div>
+        <div class="actions">
+          <button id="selectProject">プロジェクトを選択</button>
+          <button id="generate" disabled>画像生成</button>
+          <button id="decryptResources" disabled>暗号化ファイル復号</button>
+        </div>
+      </header>
+
+      <section class="project-info">
+        <div>
+          <div class="label">選択中プロジェクト</div>
+          <div id="projectPath" class="value">未選択</div>
+        </div>
+        <div>
+          <div class="label">出力先</div>
+          <div id="outputPath" class="value">-</div>
+        </div>
+      </section>
+
+      <section class="status">
+        <div id="statusText">準備中</div>
+        <textarea id="log" readonly></textarea>
+      </section>
+
+      <main class="layout">
+        <aside class="map-list">
+          <div class="map-list__title">マップ一覧</div>
+          <div id="mapList"></div>
+        </aside>
+
+        <section class="map-view">
+          <div class="map-meta" id="mapMeta">マップを選択してください</div>
+          <div class="map-controls">
+            <span class="label">ズーム</span>
+            <input id="zoomRange" type="range" min="25" max="200" value="100" />
+            <span id="zoomLabel">100%</span>
+            <button id="zoomReset" class="small">100%</button>
+          </div>
+          <div class="map-canvas" id="mapCanvasWrapper">
+            <div id="mapZoomSizer">
+              <div id="mapZoomContent">
+                <img id="mapImage" alt="" />
+                <div id="linkOverlay"></div>
+              </div>
+            </div>
+          </div>
+          <div id="linkList" class="link-list"></div>
+        </section>
+      </main>
+
+      <div id="linkTooltip" class="link-tooltip" hidden>
+        <div class="link-tooltip__title"></div>
+        <img class="link-tooltip__image" alt="" />
+      </div>
+
+      <section class="save-editor">
+        <div class="save-header">
+          <div>
+            <h2>セーブ編集</h2>
+            <div class="save-subtitle">通常セーブとメタデータを読み込んで編集します</div>
+          </div>
+          <div class="save-actions">
+            <select id="saveSelect"></select>
+            <button id="loadSave" disabled>読み込み</button>
+            <button id="writeSave" disabled>書き込み</button>
+          </div>
+        </div>
+        <div class="save-meta">
+          <div class="label">セーブパス</div>
+          <div id="savePath" class="value">-</div>
+          <div id="saveNotice" class="notice">バックアップを自動作成します</div>
+        </div>
+        <div class="save-diff">
+          <div class="save-diff__title">セーブ差分</div>
+          <div class="save-diff__controls">
+            <select id="diffBase"></select>
+            <span class="save-diff__arrow">→</span>
+            <select id="diffTarget"></select>
+            <button id="diffSave" disabled>差分表示</button>
+          </div>
+          <div id="diffResult" class="save-diff__result">
+            差分を表示するとここに出ます。
+          </div>
+        </div>
+        <div id="saveContent" class="save-content">
+          <div class="save-placeholder">セーブファイルを読み込んでください。</div>
+        </div>
+      </section>
+    </div>
+
+    <script src="lz-string.js"></script>
+    <script src="pako.min.js"></script>
+    <script src="renderer.js"></script>
+  </body>
+</html>
