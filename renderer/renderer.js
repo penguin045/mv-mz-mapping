@@ -34,6 +34,7 @@ const tileSize = 48;
 
 const state = {
   projectDir: null,
+  projectRoot: null,
   outputRoot: null,
   mapInfos: [],
   tilesets: [],
@@ -44,6 +45,8 @@ const state = {
   characterImageCache: new Map(),
   appPath: null,
   userDataPath: null,
+  projectType: "unknown",
+  saveDirCandidates: [],
   zoom: 1,
   encryptionKeyBytes: null,
   hasEncryptedImages: false,
@@ -195,6 +198,109 @@ const updateEncryptionInfo = (systemData) => {
   state.hasEncryptedImages = !!systemData?.hasEncryptedImages;
 };
 
+const PROJECT_TYPES = {
+  MV: "mv",
+  MZ: "mz",
+  UNKNOWN: "unknown"
+};
+
+const SAVE_EXTENSIONS = {
+  mv: ".rpgsave",
+  mz: ".rmmzsave"
+};
+
+const ENCRYPTED_EXTENSIONS = {
+  mv: [".rpgmvp", ".rpgmvo", ".rpgmvm"],
+  mz: ["_"]
+};
+
+const detectProjectType = async (projectDir) => {
+  if (!projectDir) return PROJECT_TYPES.UNKNOWN;
+  const mzCore = window.api.pathJoin(projectDir, "js", "rmmz_core.js");
+  const mvCore = window.api.pathJoin(projectDir, "js", "rpg_core.js");
+  const [hasMz, hasMv] = await Promise.all([
+    window.api.fileExists(mzCore),
+    window.api.fileExists(mvCore)
+  ]);
+  if (hasMz) return PROJECT_TYPES.MZ;
+  if (hasMv) return PROJECT_TYPES.MV;
+  return PROJECT_TYPES.UNKNOWN;
+};
+
+const getSaveExtensions = () => {
+  if (state.projectType === PROJECT_TYPES.MV) return [SAVE_EXTENSIONS.mv];
+  if (state.projectType === PROJECT_TYPES.MZ) return [SAVE_EXTENSIONS.mz];
+  return [SAVE_EXTENSIONS.mz, SAVE_EXTENSIONS.mv];
+};
+
+const parseSaveFileName = (fileName) => {
+  const lower = fileName.toLowerCase();
+  for (const ext of [SAVE_EXTENSIONS.mz, SAVE_EXTENSIONS.mv]) {
+    if (lower.endsWith(ext)) {
+      return { base: lower.slice(0, -ext.length), ext };
+    }
+  }
+  return null;
+};
+
+const getSaveSlotNumber = (fileName) => {
+  const info = parseSaveFileName(fileName);
+  if (!info) return null;
+  const match = info.base.match(/^file(\d+)$/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isFinite(num) ? num : null;
+};
+
+const isEncryptedResourceName = (name) => {
+  const lower = name.toLowerCase();
+  if (lower.endsWith("_")) return true;
+  return ENCRYPTED_EXTENSIONS.mv.some((ext) => lower.endsWith(ext));
+};
+
+const getDecryptedResourcePath = (relativePath) => {
+  const lower = relativePath.toLowerCase();
+  if (lower.endsWith("_")) return relativePath.slice(0, -1);
+  if (lower.endsWith(".rpgmvp")) return relativePath.slice(0, -7) + ".png";
+  if (lower.endsWith(".rpgmvo")) return relativePath.slice(0, -7) + ".ogg";
+  if (lower.endsWith(".rpgmvm")) return relativePath.slice(0, -7) + ".m4a";
+  return relativePath;
+};
+
+const resolveProjectPaths = async (selectedDir) => {
+  const rootDir = selectedDir;
+  const rootData = window.api.pathJoin(selectedDir, "data", "System.json");
+  const wwwDir = window.api.pathJoin(selectedDir, "www");
+  const wwwData = window.api.pathJoin(wwwDir, "data", "System.json");
+  const hasRootData = await window.api.fileExists(rootData);
+  const hasWwwData = await window.api.fileExists(wwwData);
+  const contentDir = hasWwwData ? wwwDir : selectedDir;
+
+  const candidates = [];
+  const addCandidate = (dir) => {
+    if (dir && !candidates.includes(dir)) candidates.push(dir);
+  };
+
+  const baseName = window.api.pathBasename(selectedDir);
+  if (baseName.toLowerCase() === "www") {
+    const parent = window.api.pathDirname(selectedDir);
+    addCandidate(window.api.pathJoin(parent, "save"));
+  }
+  addCandidate(window.api.pathJoin(rootDir, "save"));
+  if (contentDir !== rootDir) {
+    addCandidate(window.api.pathJoin(contentDir, "save"));
+  }
+  if (!hasRootData && !hasWwwData) {
+    addCandidate(window.api.pathJoin(selectedDir, "save"));
+  }
+
+  return {
+    rootDir,
+    contentDir,
+    saveDirCandidates: candidates
+  };
+};
+
 const loadProjectDatabase = async () => {
   if (!state.projectDir) return;
   const dataDir = window.api.pathJoin(state.projectDir, "data");
@@ -242,29 +348,32 @@ const loadProjectDatabase = async () => {
 };
 
 const detectSaveType = (fileName) => {
-  const lower = fileName.toLowerCase();
-  if (lower === "global.rmmzsave") return "global";
-  if (lower === "config.rmmzsave") return "config";
+  const info = parseSaveFileName(fileName);
+  if (!info) return "save";
+  if (info.base === "global") return "global";
+  if (info.base === "config") return "config";
   return "save";
 };
 
 const parseSaveFileInfo = (fileName) => {
-  const lower = fileName.toLowerCase();
-  if (lower === "global.rmmzsave") return { priority: 0, type: "global" };
-  if (lower === "config.rmmzsave") return { priority: 1, type: "config" };
-  const match = lower.match(/^file(\d+)\.rmmzsave$/);
+  const info = parseSaveFileName(fileName);
+  if (!info) return { priority: 3, type: "other", name: fileName.toLowerCase() };
+  if (info.base === "global") return { priority: 0, type: "global" };
+  if (info.base === "config") return { priority: 1, type: "config" };
+  const match = info.base.match(/^file(\d+)$/);
   if (match) {
     const num = Number(match[1]);
     return { priority: 2, type: "file", num: Number.isFinite(num) ? num : null };
   }
-  return { priority: 3, type: "other", name: lower };
+  return { priority: 3, type: "other", name: info.base };
 };
 
 const getSaveFileLabel = (fileName) => {
-  const lower = fileName.toLowerCase();
-  if (lower === "global.rmmzsave") return `${fileName} (グローバル)`;
-  if (lower === "config.rmmzsave") return `${fileName} (設定)`;
-  const match = lower.match(/^file(\d+)\.rmmzsave$/);
+  const info = parseSaveFileName(fileName);
+  if (!info) return fileName;
+  if (info.base === "global") return `${fileName} (グローバル)`;
+  if (info.base === "config") return `${fileName} (設定)`;
+  const match = info.base.match(/^file(\d+)$/);
   if (match) {
     const num = Number(match[1]);
     if (Number.isFinite(num)) {
@@ -289,11 +398,39 @@ const normalizeBase64 = (text) => {
   return base + "=".repeat(pad);
 };
 
+const normalizeJsonExArray = (value, fallback = []) => {
+  if (Array.isArray(value)) return value;
+  if (value && typeof value === "object" && Array.isArray(value["@a"])) {
+    return value["@a"];
+  }
+  return fallback;
+};
+
+const ensureJsonExArray = (container, key, fallback) => {
+  if (!container) return fallback;
+  const current = container[key];
+  if (Array.isArray(current)) return current;
+  if (current && typeof current === "object" && Array.isArray(current["@a"])) {
+    return current["@a"];
+  }
+  container[key] = fallback;
+  return fallback;
+};
+
+const getJsonExArrayOrObject = (value, fallback) => {
+  if (Array.isArray(value)) return value;
+  if (value && typeof value === "object") {
+    if (Array.isArray(value["@a"])) return value["@a"];
+    return value;
+  }
+  return fallback;
+};
+
 const pickDefaultDiffFiles = (files) => {
-  const file9 = files.find((file) => file.toLowerCase() === "file9.rmmzsave");
-  const file10 = files.find((file) => file.toLowerCase() === "file10.rmmzsave");
+  const file9 = files.find((file) => getSaveSlotNumber(file) === 9);
+  const file10 = files.find((file) => getSaveSlotNumber(file) === 10);
   if (file9 && file10) return [file9, file10];
-  const saveFiles = files.filter((file) => /^file\d+\.rmmzsave$/i.test(file));
+  const saveFiles = files.filter((file) => getSaveSlotNumber(file) !== null);
   if (saveFiles.length >= 2) return [saveFiles[0], saveFiles[1]];
   if (saveFiles.length === 1) {
     const fallback = files.find((file) => file !== saveFiles[0]) || saveFiles[0];
@@ -441,9 +578,9 @@ const ensureSaveStructure = () => {
   if (!state.saveData.party._weapons) state.saveData.party._weapons = {};
   if (!state.saveData.party._armors) state.saveData.party._armors = {};
   if (!state.saveData.switches) state.saveData.switches = { _data: [] };
-  if (!state.saveData.switches._data) state.saveData.switches._data = [];
+  ensureJsonExArray(state.saveData.switches, "_data", []);
   if (!state.saveData.variables) state.saveData.variables = { _data: [] };
-  if (!state.saveData.variables._data) state.saveData.variables._data = [];
+  ensureJsonExArray(state.saveData.variables, "_data", []);
 };
 
 const renderDiffSection = (title, rows) => {
@@ -476,8 +613,8 @@ const buildSaveDiffSections = (baseData, targetData) => {
   const variableNames = state.projectData.system?.variables || [];
 
   const switchRows = [];
-  const baseSwitches = baseData?.switches?._data || [];
-  const targetSwitches = targetData?.switches?._data || [];
+  const baseSwitches = normalizeJsonExArray(baseData?.switches?._data, []);
+  const targetSwitches = normalizeJsonExArray(targetData?.switches?._data, []);
   const maxSwitch = Math.max(baseSwitches.length, targetSwitches.length, switchNames.length);
   for (let i = 1; i < maxSwitch; i++) {
     const before = Boolean(baseSwitches[i]);
@@ -489,8 +626,8 @@ const buildSaveDiffSections = (baseData, targetData) => {
   sections.push({ title: "スイッチ", rows: switchRows });
 
   const variableRows = [];
-  const baseVariables = baseData?.variables?._data || [];
-  const targetVariables = targetData?.variables?._data || [];
+  const baseVariables = normalizeJsonExArray(baseData?.variables?._data, []);
+  const targetVariables = normalizeJsonExArray(targetData?.variables?._data, []);
   const maxVariable = Math.max(baseVariables.length, targetVariables.length, variableNames.length);
   for (let i = 1; i < maxVariable; i++) {
     const before = Number(baseVariables[i] ?? 0);
@@ -516,10 +653,11 @@ const buildSaveDiffSections = (baseData, targetData) => {
     const rows = [];
     const keys = new Set([...Object.keys(baseMap || {}), ...Object.keys(targetMap || {})]);
     for (const key of keys) {
+      const id = Number(key);
+      if (!Number.isFinite(id)) continue;
       const before = Number(baseMap?.[key] ?? 0);
       const after = Number(targetMap?.[key] ?? 0);
       if (before === after) continue;
-      const id = Number(key);
       const name = nameResolver?.(id) || "";
       const label = name ? `${id} ${name}` : `${id}`;
       rows.push(`${label}: ${before} -> ${after}`);
@@ -538,8 +676,20 @@ const buildSaveDiffSections = (baseData, targetData) => {
   sections.push({ title: "防具", rows: armorRows });
 
   const actorRows = [];
-  const baseActors = baseData?.actors?._data || [];
-  const targetActors = targetData?.actors?._data || [];
+  const baseActorsRaw = getJsonExArrayOrObject(baseData?.actors?._data, []);
+  const targetActorsRaw = getJsonExArrayOrObject(targetData?.actors?._data, []);
+  const normalizeActorArray = (value) => {
+    if (Array.isArray(value)) return value;
+    if (!value || typeof value !== "object") return [];
+    const normalized = [];
+    for (const [key, actor] of Object.entries(value)) {
+      const index = Number(key);
+      if (Number.isFinite(index)) normalized[index] = actor;
+    }
+    return normalized;
+  };
+  const baseActors = normalizeActorArray(baseActorsRaw);
+  const targetActors = normalizeActorArray(targetActorsRaw);
   const maxActors = Math.max(baseActors.length, targetActors.length);
   for (let i = 1; i < maxActors; i++) {
     const before = baseActors[i];
@@ -731,6 +881,8 @@ const resolveImagePath = async (baseDir, imageName) => {
   if (await window.api.fileExists(pngPath)) return { path: pngPath, encrypted: false };
   const encPath = window.api.pathJoin(baseDir, `${imageName}.png_`);
   if (await window.api.fileExists(encPath)) return { path: encPath, encrypted: true };
+  const mvEncPath = window.api.pathJoin(baseDir, `${imageName}.rpgmvp`);
+  if (await window.api.fileExists(mvEncPath)) return { path: mvEncPath, encrypted: true };
   return null;
 };
 
@@ -1339,7 +1491,7 @@ const collectEncryptedFiles = async (rootDir) => {
       const relativePath = relativeDir ? window.api.pathJoin(relativeDir, entry) : entry;
       if (info.isDirectory) {
         await walk(fullPath, relativePath);
-      } else if (info.isFile && entry.endsWith("_")) {
+      } else if (info.isFile && isEncryptedResourceName(entry)) {
         results.push({ fullPath, relativePath });
       }
     }
@@ -1373,7 +1525,7 @@ const decryptEncryptedResources = async () => {
 
   let processed = 0;
   for (const file of encryptedFiles) {
-    const relativeOut = file.relativePath.slice(0, -1);
+    const relativeOut = getDecryptedResourcePath(file.relativePath);
     const outPath = window.api.pathJoin(outputRoot, relativeOut);
     const outDir = window.api.pathDirname(outPath);
     await window.api.ensureDir(outDir);
@@ -1389,19 +1541,36 @@ const decryptEncryptedResources = async () => {
 
 const refreshSaveFileList = async () => {
   if (!state.projectDir) return;
-  const saveDir = window.api.pathJoin(state.projectDir, "save");
-  state.saveDir = saveDir;
+  const candidateDirs = state.saveDirCandidates?.length
+    ? state.saveDirCandidates
+    : [window.api.pathJoin(state.projectDir, "save")];
   let files = [];
-  try {
-    files = await window.api.listDir(saveDir);
-  } catch {
+  let activeSaveDir = null;
+  for (const candidate of candidateDirs) {
+    try {
+      files = await window.api.listDir(candidate);
+      activeSaveDir = candidate;
+      break;
+    } catch {
+      // try next candidate
+    }
+  }
+  state.saveDir = activeSaveDir || candidateDirs[0];
+  if (!activeSaveDir) {
     saveSelectEl.innerHTML = "";
     saveSelectEl.appendChild(new Option("saveフォルダが見つかりません", ""));
     loadSaveBtn.disabled = true;
-    log(`saveフォルダが見つかりません: ${saveDir}`);
+    log(`saveフォルダが見つかりません: ${state.saveDir}`);
     return;
   }
-  const filtered = files.filter((name) => name.toLowerCase().endsWith(".rmmzsave"));
+  if (activeSaveDir && state.projectRoot && activeSaveDir !== window.api.pathJoin(state.projectDir, "save")) {
+    log(`saveフォルダ: ${activeSaveDir}`);
+  }
+  const extensions = getSaveExtensions();
+  const filtered = files.filter((name) => {
+    const lower = name.toLowerCase();
+    return extensions.some((ext) => lower.endsWith(ext));
+  });
   filtered.sort((a, b) => {
     const pa = parseSaveFileInfo(a);
     const pb = parseSaveFileInfo(b);
@@ -1500,7 +1669,7 @@ const renderSaveContent = () => {
   const renderSwitchList = (container, filterText) => {
     container.innerHTML = "";
     const switches = state.projectData.system?.switches || [];
-    const data = state.saveData.switches._data || [];
+    const data = ensureJsonExArray(state.saveData.switches, "_data", []);
     const normalizedFilter = filterText.trim().toLowerCase();
     for (let i = 1; i < switches.length; i++) {
       const name = switches[i] || "";
@@ -1517,7 +1686,7 @@ const renderSaveContent = () => {
       input.type = "checkbox";
       input.checked = value;
       input.addEventListener("change", () => {
-        state.saveData.switches._data[i] = input.checked;
+        data[i] = input.checked;
       });
       const hint = document.createElement("div");
       hint.className = "muted";
@@ -1579,7 +1748,7 @@ const renderSaveContent = () => {
   const renderVariableList = (container, filterText) => {
     container.innerHTML = "";
     const variables = state.projectData.system?.variables || [];
-    const data = state.saveData.variables._data || [];
+    const data = ensureJsonExArray(state.saveData.variables, "_data", []);
     const normalizedFilter = filterText.trim().toLowerCase();
     for (let i = 1; i < variables.length; i++) {
       const name = variables[i] || "";
@@ -1596,7 +1765,7 @@ const renderSaveContent = () => {
       input.type = "number";
       input.value = Number(value || 0);
       input.addEventListener("input", () => {
-        state.saveData.variables._data[i] = Number(input.value || 0);
+        data[i] = Number(input.value || 0);
       });
       row.appendChild(label);
       row.appendChild(input);
@@ -1661,7 +1830,7 @@ const renderSaveContent = () => {
     const data = state.saveData.party[dataKey];
     const entries = Object.entries(data)
       .map(([id, count]) => [Number(id), Number(count)])
-      .filter(([, count]) => Number.isFinite(count) && count > 0)
+      .filter(([id, count]) => Number.isFinite(id) && Number.isFinite(count) && count > 0)
       .sort((a, b) => a[0] - b[0]);
 
     for (const [id, count] of entries) {
@@ -1759,11 +1928,37 @@ const renderSaveContent = () => {
     section.appendChild(title);
 
     const stateData = state.projectData.states || [];
-    const actors = state.saveData.actors?._data || [];
-    const partyActorIds = state.saveData.party?._actors || [];
-    const actorList = actors
-      .map((actor, index) => ({ actor, index }))
-      .filter(({ actor, index }) => actor && (actor._actorId || index));
+    const rawActors = getJsonExArrayOrObject(state.saveData.actors?._data ?? state.saveData.actors, []);
+    const partyActorIds = normalizeJsonExArray(state.saveData.party?._actors, []);
+    const lookupActor = (actorId) => {
+      if (Array.isArray(rawActors)) return rawActors[actorId];
+      if (rawActors && typeof rawActors === "object") {
+        return rawActors[actorId] ?? rawActors[String(actorId)] ?? null;
+      }
+      return null;
+    };
+
+    let actorList = [];
+    if (Array.isArray(rawActors)) {
+      actorList = rawActors.map((actor, index) => ({ actor, index }));
+    } else if (rawActors && typeof rawActors === "object") {
+      actorList = Object.entries(rawActors)
+        .map(([key, actor]) => ({ actor, index: Number(key) }))
+        .filter(({ index }) => Number.isFinite(index));
+    }
+    actorList = actorList
+      .filter(({ actor, index }) => actor && (actor._actorId || index))
+      .sort((a, b) => a.index - b.index);
+
+    if (!actorList.length && Array.isArray(partyActorIds) && partyActorIds.length) {
+      actorList = partyActorIds
+        .map((actorId) => Number(actorId))
+        .filter((actorId) => Number.isFinite(actorId) && actorId > 0)
+        .map((actorId) => ({
+          actor: lookupActor(actorId) || { _actorId: actorId },
+          index: actorId
+        }));
+    }
 
     if (!actorList.length) {
       const empty = document.createElement("div");
@@ -1841,17 +2036,17 @@ const renderSaveContent = () => {
         );
       }
 
-      if (!actor._paramPlus) actor._paramPlus = Array(8).fill(0);
+      const paramPlus = ensureJsonExArray(actor, "_paramPlus", Array(8).fill(0));
       const paramLabels = ["最大HP+", "最大MP+", "攻撃+", "防御+", "魔力+", "魔防+", "敏捷+", "運+"];
-      actor._paramPlus.forEach((val, paramId) => {
+      paramPlus.forEach((val, paramId) => {
         statusGrid.appendChild(
           makeRow(paramLabels[paramId], val ?? 0, (value) => {
-            actor._paramPlus[paramId] = Number(value || 0);
+            paramPlus[paramId] = Number(value || 0);
           })
         );
       });
 
-      if (!actor._states) actor._states = [];
+      const stateList = ensureJsonExArray(actor, "_states", []);
       if (!actor._stateTurns) actor._stateTurns = {};
       const stateSectionTitle = document.createElement("div");
       stateSectionTitle.className = "label";
@@ -1860,7 +2055,7 @@ const renderSaveContent = () => {
       statusGrid.appendChild(document.createElement("div"));
       statusGrid.appendChild(document.createElement("div"));
 
-      const activeStates = actor._states
+      const activeStates = stateList
         .map((stateId) => Number(stateId))
         .filter((stateId) => stateId > 0);
 
@@ -1889,7 +2084,12 @@ const renderSaveContent = () => {
           remove.className = "small";
           remove.textContent = "解除";
           remove.addEventListener("click", () => {
-            actor._states = actor._states.filter((id) => Number(id) !== stateId);
+            const nextStates = stateList.filter((id) => Number(id) !== stateId);
+            if (actor._states && typeof actor._states === "object" && Array.isArray(actor._states["@a"])) {
+              actor._states["@a"] = nextStates;
+            } else {
+              actor._states = nextStates;
+            }
             delete actor._stateTurns[stateId];
             renderSaveContent();
           });
@@ -1923,8 +2123,8 @@ const renderSaveContent = () => {
       addStateBtn.addEventListener("click", () => {
         const stateId = Number(stateSelect.value);
         if (!stateId) return;
-        if (!actor._states.some((id) => Number(id) === stateId)) {
-          actor._states.push(stateId);
+        if (!stateList.some((id) => Number(id) === stateId)) {
+          stateList.push(stateId);
         }
         actor._stateTurns[stateId] = Number(stateTurns.value || 1);
         renderSaveContent();
@@ -2233,7 +2433,11 @@ const renderSaveDiff = async () => {
 selectProjectBtn.addEventListener("click", async () => {
   const dir = await window.api.selectProject();
   if (!dir) return;
-  state.projectDir = dir;
+  const resolved = await resolveProjectPaths(dir);
+  state.projectRoot = resolved.rootDir;
+  state.projectDir = resolved.contentDir;
+  state.saveDirCandidates = resolved.saveDirCandidates;
+  state.projectType = await detectProjectType(state.projectDir);
   state.projectData = { system: null, items: [], weapons: [], armors: [], actors: [], classes: [], states: [] };
   state.saveData = null;
   state.currentSavePath = null;
@@ -2245,16 +2449,25 @@ selectProjectBtn.addEventListener("click", async () => {
   state.hasEncryptedImages = false;
   state.hiddenPassageRegions = new Set();
   state.overpassRegions = new Set();
+  state.saveDir = null;
   writeSaveBtn.disabled = true;
   savePathEl.textContent = "-";
   saveContentEl.innerHTML = "<div class=\"save-placeholder\">セーブファイルを読み込んでください。</div>";
   if (diffResultEl) {
     diffResultEl.textContent = "差分を表示するとここに出ます。";
   }
-  projectPathEl.textContent = dir;
+  projectPathEl.textContent = state.projectRoot || state.projectDir;
   generateBtn.disabled = false;
   decryptBtn.disabled = false;
   resetUi();
+  if (state.projectType !== PROJECT_TYPES.UNKNOWN) {
+    log(`プロジェクト種別: ${state.projectType.toUpperCase()}`);
+  } else {
+    log("プロジェクト種別を判別できませんでした。");
+  }
+  if (state.projectDir && state.projectRoot && state.projectDir !== state.projectRoot) {
+    log(`コンテンツフォルダ: ${state.projectDir}`);
+  }
   log("プロジェクトが選択されました。");
   await refreshSaveFileList();
 });
