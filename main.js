@@ -37,7 +37,7 @@ app.on("window-all-closed", () => {
 ipcMain.handle("select-project", async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ["openDirectory"],
-    title: "ツクールMZプロジェクトを選択"
+    title: "ツクールMV/MZプロジェクトを選択"
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   return result.filePaths[0];
