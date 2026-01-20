@@ -33,6 +33,23 @@
    ```
 3. アプリ内でツクールMV/MZの**プロジェクトフォルダ**を選択
 
+## ビルド（Windows）
+
+1. 依存関係をインストール
+   ```bash
+   npm install
+   ```
+2. パッケージ作成
+   ```bash
+   npm run pack:win
+   ```
+3. 配布用ビルド（署名/公開なし）
+   ```bash
+   npm run dist:win
+   ```
+
+- 出力先: `dist/`
+
 ### マップ画像の出力先
 - 基本: `アプリ配下/exports/<gameTitle>/`
 - Windows等でアプリ配下に書き込めない場合は自動で
